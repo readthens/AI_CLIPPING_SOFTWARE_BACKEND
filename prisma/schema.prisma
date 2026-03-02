@@ -1,0 +1,325 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum PlanTier {
+  starter
+  pro
+  business
+}
+
+enum MembershipRole {
+  owner
+  admin
+  member
+}
+
+enum JobStage {
+  ingest
+  transcribe
+  highlight
+  assemble
+  caption
+  reframe
+  audio
+  render
+  publish
+  done
+  failed
+}
+
+enum JobStatus {
+  queued
+  processing
+  done
+  failed
+}
+
+enum ClipAspect {
+  ratio_9_16
+  ratio_1_1
+  ratio_16_9
+}
+
+enum SocialPlatform {
+  youtube
+  tiktok
+  instagram
+}
+
+enum PublishStatus {
+  queued
+  processing
+  done
+  failed
+}
+
+enum GcashRequestStatus {
+  pending
+  approved
+  rejected
+}
+
+model User {
+  id                    String         @id @default(cuid())
+  clerkUserId           String         @unique
+  email                 String?
+  displayName           String?
+  createdAt             DateTime       @default(now())
+  updatedAt             DateTime       @updatedAt
+  memberships           Membership[]
+  uploadedVideos        Video[]        @relation("UploadedVideos")
+  gcashRequests         GcashRequest[] @relation("RequestByUser")
+  reviewedGcashRequests GcashRequest[] @relation("ReviewedByUser")
+  adminActions          AdminAction[]  @relation("ActorActions")
+  ownedWorkspaces       Workspace[]    @relation("WorkspaceOwner")
+}
+
+model Workspace {
+  id                    String              @id
+  name                  String
+  ownerUserId           String?
+  ownerUser             User?               @relation("WorkspaceOwner", fields: [ownerUserId], references: [id], onDelete: SetNull)
+  plan                  PlanTier            @default(starter)
+  trialEndsAt           DateTime?
+  creditsBalance        Int                 @default(0)
+  ownerOverrideUnlimited Boolean            @default(false)
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
+  memberships           Membership[]
+  subscriptions         Subscription[]
+  ledgerEntries         CreditLedgerEntry[]
+  videos                Video[]
+  processingJobs        ProcessingJob[]
+  clips                 Clip[]
+  socialAccounts        SocialAccount[]
+  publishTasks          PublishTask[]
+  gcashRequests         GcashRequest[]
+  adminActions          AdminAction[]
+}
+
+model Membership {
+  id          String         @id @default(cuid())
+  userId      String
+  workspaceId String
+  role        MembershipRole @default(member)
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+  user        User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace   Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, workspaceId])
+  @@index([workspaceId])
+}
+
+model Plan {
+  id               String         @id @default(cuid())
+  tier             PlanTier       @unique
+  monthlyPriceCents Int
+  annualPriceCents Int
+  creditsPerMonth  Int
+  features         Json
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+  subscriptions    Subscription[]
+}
+
+model Subscription {
+  id                   String    @id @default(cuid())
+  workspaceId          String
+  workspace            Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  planTier             PlanTier
+  planId               String?
+  plan                 Plan?     @relation(fields: [planId], references: [id], onDelete: SetNull)
+  stripeCustomerId     String?   @unique
+  stripeSubscriptionId String?   @unique
+  status               String    @default("trialing")
+  currentPeriodStart   DateTime?
+  currentPeriodEnd     DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@index([workspaceId, status])
+}
+
+model CreditLedgerEntry {
+  id          String    @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  delta       Int
+  reason      String
+  refType     String?
+  refId       String?
+  createdAt   DateTime  @default(now())
+
+  @@index([workspaceId, createdAt])
+}
+
+model Video {
+  id               String          @id @default(cuid())
+  workspaceId      String
+  workspace        Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  uploadedByUserId String
+  uploadedByUser   User            @relation("UploadedVideos", fields: [uploadedByUserId], references: [id], onDelete: Cascade)
+  title            String
+  sourceType       String
+  sourceUrl        String?
+  objectKey        String?
+  durationSec      Int?
+  language         String?
+  processingStatus String          @default("queued")
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+  jobs             ProcessingJob[]
+  clips            Clip[]
+
+  @@index([workspaceId, createdAt])
+}
+
+model ProcessingJob {
+  id                 String     @id @default(cuid())
+  workspaceId        String
+  workspace          Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  videoId            String
+  video              Video      @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  requestedClipCount Int        @default(10)
+  stage              JobStage   @default(ingest)
+  status             JobStatus  @default(queued)
+  progress           Int        @default(0)
+  prompt             String?
+  error              String?
+  metadata           Json?
+  createdAt          DateTime   @default(now())
+  updatedAt          DateTime   @updatedAt
+  clips              Clip[]
+
+  @@index([workspaceId, stage, status])
+  @@index([videoId])
+}
+
+model Clip {
+  id            String        @id @default(cuid())
+  workspaceId   String
+  workspace     Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  videoId       String
+  video         Video         @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  jobId         String?
+  job           ProcessingJob? @relation(fields: [jobId], references: [id], onDelete: SetNull)
+  rank          Int
+  title         String
+  startSec      Float
+  endSec        Float
+  ctaText       String?
+  viralityScore Json
+  renderStatus  String        @default("queued")
+  renderOutputs Json?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  captionCues   CaptionCue[]
+  publishTasks  PublishTask[]
+
+  @@unique([videoId, rank])
+  @@index([workspaceId, renderStatus])
+}
+
+model CaptionCue {
+  id        String   @id @default(cuid())
+  clipId     String
+  clip      Clip     @relation(fields: [clipId], references: [id], onDelete: Cascade)
+  position  Int
+  startSec  Float
+  endSec    Float
+  text      String
+  styleJson Json?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([clipId, position])
+}
+
+model SocialAccount {
+  id              String         @id @default(cuid())
+  workspaceId     String
+  workspace       Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  platform        SocialPlatform
+  handle          String?
+  accessTokenEnc  String
+  refreshTokenEnc String?
+  tokenExpiresAt  DateTime?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+  publishTasks    PublishTask[]
+
+  @@unique([workspaceId, platform])
+}
+
+model PublishTask {
+  id              String         @id @default(cuid())
+  workspaceId     String
+  workspace       Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  clipId          String
+  clip            Clip           @relation(fields: [clipId], references: [id], onDelete: Cascade)
+  socialAccountId String?
+  socialAccount   SocialAccount? @relation(fields: [socialAccountId], references: [id], onDelete: SetNull)
+  platform        SocialPlatform
+  status          PublishStatus  @default(queued)
+  error           String?
+  remotePostId    String?
+  scheduledAt     DateTime?
+  publishedAt     DateTime?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  @@index([workspaceId, status, platform])
+}
+
+model GcashRequest {
+  id               String             @id @default(cuid())
+  workspaceId      String
+  workspace        Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  userId           String
+  user             User               @relation("RequestByUser", fields: [userId], references: [id], onDelete: Cascade)
+  amountCents      Int
+  reference        String
+  receiptUrl       String?
+  notes            String?
+  status           GcashRequestStatus @default(pending)
+  reviewedByUserId String?
+  reviewedByUser   User?              @relation("ReviewedByUser", fields: [reviewedByUserId], references: [id], onDelete: SetNull)
+  reviewedAt       DateTime?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  @@index([workspaceId, status, createdAt])
+}
+
+model AdminAction {
+  id          String     @id @default(cuid())
+  actorUserId String
+  actorUser   User       @relation("ActorActions", fields: [actorUserId], references: [id], onDelete: Cascade)
+  workspaceId String?
+  workspace   Workspace? @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+  action      String
+  payload     Json?
+  createdAt   DateTime   @default(now())
+
+  @@index([workspaceId, action, createdAt])
+}
+
+model TrendSnapshot {
+  id        String         @id @default(cuid())
+  date      DateTime
+  platform  SocialPlatform?
+  keywords  String[]
+  hashtags  String[]
+  notes     String?
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+
+  @@index([date, platform])
+}
